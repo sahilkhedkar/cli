@@ -31,4 +31,5 @@ export const ToolNames = {
   BROWSER_CLOSE: 'browser_close',
   WEATHER: 'weather',
   WEB_SEARCH: 'web_search',
+  CONTEXT: 'context',
 } as const;

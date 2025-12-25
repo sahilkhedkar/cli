@@ -49,6 +49,7 @@ import { ToolRegistry } from '../tools/tool-registry.js';
 import type { AnyToolInvocation } from '../tools/tools.js';
 import { WebFetchTool } from '../tools/web-fetch.js';
 import { WebSearchTool } from '../tools/web-search.js';
+import { ContextTool } from '../tools/context.js';
 import {
   BrowserNavigateTool,
   BrowserClickTool,
@@ -1125,7 +1126,8 @@ export class Config {
     registerCoreTool(TodoWriteTool, this);
     registerCoreTool(ExitPlanModeTool, this);
     registerCoreTool(WebFetchTool, this);
-    
+    registerCoreTool(ContextTool, this);
+
     // Register web search tool if:
     // 1. Tavily API key is set, OR
     // 2. Using BLACKBOX AI provider or OpenAI/custom provider (which has native web search)
