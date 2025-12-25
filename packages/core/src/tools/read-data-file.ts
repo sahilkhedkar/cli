@@ -6,7 +6,15 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { makeRelative, shortenPath } from '../utils/paths.js';
+// @ts-ignore
+import csv from 'csv-parser';
+// @ts-ignore
+import Parser from 'stream-json';
+// @ts-ignore
+import StreamArray from 'stream-json/streamers/StreamArray';
 import type { ToolInvocation, ToolLocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames } from './tool-names.js';
@@ -67,129 +75,129 @@ class ReadDataFileToolInvocation extends BaseToolInvocation<
   }
 
   /**
-   * Parse CSV file into structured data with comprehensive analysis
-   */
-  private async parseCSV(content: string): Promise<ParsedDataResult> {
-    const lines = content.trim().split('\n');
-    if (lines.length === 0) {
-      return {
-        fileType: 'CSV',
-        data: [],
-        summary: 'Empty CSV file',
-        rowCount: 0,
-      };
-    }
+    * Parse CSV file into structured data with comprehensive analysis using streaming
+    */
+   private async parseCSV(filePath: string): Promise<ParsedDataResult> {
+     return new Promise((resolve, reject) => {
+       const results: Record<string, string>[] = [];
+       let headers: string[] = [];
+       let rowCount = 0;
+       const maxRows = this.params.max_rows || 100;
 
-    // Simple CSV parser (handles basic cases, not production-grade)
-    const parseCSVLine = (line: string): string[] => {
-      const result: string[] = [];
-      let current = '';
-      let inQuotes = false;
-
-      for (let i = 0; i < line.length; i++) {
-        const char = line[i];
-        if (char === '"') {
-          inQuotes = !inQuotes;
-        } else if (char === ',' && !inQuotes) {
-          result.push(current.trim());
-          current = '';
-        } else {
-          current += char;
-        }
-      }
-      result.push(current.trim());
-      return result;
-    };
-
-    const headers = parseCSVLine(lines[0]);
-    const totalRows = lines.length - 1;
-    
-    // Parse rows, limit display if max_rows is set
-    const allDataRows = lines.slice(1);
-    const displayMaxRows = this.params.max_rows || 100; // Default to 100 for display
-
-    // Parse data rows
-    const allData = allDataRows.map((line) => {
-      const values = parseCSVLine(line);
-      const row: Record<string, string> = {};
-      headers.forEach((header, index) => {
-        row[header] = values[index] || '';
-      });
-      return row;
-    });
-
-    // Data to display (limited if max_rows is set)
-    const displayData = displayMaxRows ? allData.slice(0, displayMaxRows) : allData;
-
-    const summaryText = displayMaxRows && totalRows > displayMaxRows
-      ? `CSV file with ${headers.length} columns and ${totalRows} rows (showing first ${displayMaxRows} rows)`
-      : `CSV file with ${headers.length} columns and ${totalRows} rows`;
-
-    return {
-      fileType: 'CSV',
-      data: displayData,
-      summary: summaryText,
-      rowCount: totalRows,
-      columnCount: headers.length,
-      columns: headers,
-      fullDataCount: totalRows,
-    };
-  }
+       createReadStream(filePath)
+         .pipe(csv())
+         .on('headers', (headerList: string[]) => {
+           headers = headerList;
+         })
+         .on('data', (data: Record<string, string>) => {
+           rowCount++;
+           if (results.length < maxRows) {
+             results.push(data);
+           }
+         })
+         .on('end', () => {
+           const summaryText = `CSV file with ${headers.length} columns and ${rowCount} rows (showing first ${results.length} rows)`;
+           resolve({
+             fileType: 'CSV',
+             data: results,
+             summary: summaryText,
+             rowCount: rowCount,
+             columnCount: headers.length,
+             columns: headers,
+             fullDataCount: rowCount,
+           });
+         })
+         .on('error', reject);
+     });
+   }
 
   /**
-   * Parse JSON file with comprehensive analysis
-   */
-  private async parseJSON(content: string): Promise<ParsedDataResult> {
-    try {
-      const data = JSON.parse(content);
-      const isArray = Array.isArray(data);
-      const rowCount = isArray ? data.length : undefined;
+    * Parse JSON file with comprehensive analysis using streaming
+    */
+   private async parseJSON(filePath: string): Promise<ParsedDataResult> {
+     return new Promise((resolve, reject) => {
+       const data: unknown[] = [];
+       let isArray = false;
+       let columns: string[] | undefined;
+       let totalItems = 0;
+       const maxRows = this.params.max_rows || 100;
 
-      let columns: string[] | undefined;
-      if (isArray && data.length > 0 && typeof data[0] === 'object') {
-        columns = Object.keys(data[0]);
-      }
+       const pipeline = createReadStream(filePath)
+         .pipe(new Parser())
+         .pipe(new StreamArray());
 
-      const displayMaxRows = this.params.max_rows || 100; // Default to 100 for display
-      const limitedData = isArray && displayMaxRows ? data.slice(0, displayMaxRows) : data;
+       pipeline.on('data', ({ value }: { value: unknown }) => {
+         if (Array.isArray(value)) {
+           isArray = true;
+           for (const item of value) {
+             totalItems++;
+             if (data.length < maxRows) {
+               data.push(item);
+               if (typeof item === 'object' && item !== null && !columns) {
+                 columns = Object.keys(item as Record<string, unknown>);
+               }
+             }
+           }
+         }
+       });
 
-      const summaryText = isArray
-        ? displayMaxRows && rowCount && rowCount > displayMaxRows
-          ? `JSON array with ${rowCount} items${columns ? ` and ${columns.length} fields` : ''} (showing first ${displayMaxRows} items)`
-          : `JSON array with ${rowCount} items${columns ? ` and ${columns.length} fields` : ''}`
-        : 'JSON object';
+       pipeline.on('end', () => {
+         const summaryText = isArray
+           ? `JSON array with ${totalItems} items${columns ? ` and ${columns.length} fields` : ''} (showing first ${data.length} items)`
+           : 'JSON file (non-array, use read_file for full content)';
 
-      return {
-        fileType: 'JSON',
-        data: limitedData,
-        summary: summaryText,
-        rowCount,
-        columnCount: columns?.length,
-        columns,
-        fullDataCount: rowCount,
-      };
-    } catch (error) {
-      throw new Error(
-        `Failed to parse JSON: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
+         resolve({
+           fileType: 'JSON',
+           data: data,
+           summary: summaryText,
+           rowCount: totalItems,
+           columnCount: columns?.length,
+           columns,
+           fullDataCount: totalItems,
+         });
+       });
+
+       pipeline.on('error', (error: unknown) => {
+         reject(new Error(
+           `Failed to parse JSON: ${error instanceof Error ? error.message : String(error)}`,
+         ));
+       });
+     });
+   }
 
   /**
-   * Parse TXT file (treat as plain text with line-by-line analysis)
-   */
-  private async parseTXT(content: string): Promise<ParsedDataResult> {
-    const lines = content.split('\n');
-    const maxRows = this.params.max_rows || 100;
-    const limitedLines = lines.slice(0, maxRows);
+    * Parse TXT file (treat as plain text with line-by-line analysis) using streaming
+    */
+   private async parseTXT(filePath: string): Promise<ParsedDataResult> {
+     return new Promise((resolve, reject) => {
+       const lines: string[] = [];
+       let totalLines = 0;
+       const maxRows = this.params.max_rows || 100;
 
-    return {
-      fileType: 'TXT',
-      data: limitedLines,
-      summary: `Text file with ${lines.length} lines (showing first ${limitedLines.length} lines)`,
-      rowCount: lines.length,
-    };
-  }
+       const rl = createInterface({
+         input: createReadStream(filePath),
+         crlfDelay: Infinity,
+       });
+
+       rl.on('line', (line: string) => {
+         totalLines++;
+         if (lines.length < maxRows) {
+           lines.push(line);
+         }
+       });
+
+       rl.on('close', () => {
+         resolve({
+           fileType: 'TXT',
+           data: lines,
+           summary: `Text file with ${totalLines} lines (showing first ${lines.length} lines)`,
+           rowCount: totalLines,
+         });
+       });
+
+       rl.on('error', reject);
+     });
+   }
 
   /**
    * Parse XLSX file using xlsx library
@@ -362,18 +370,15 @@ class ReadDataFileToolInvocation extends BaseToolInvocation<
       // Parse based on file type
       switch (ext) {
         case '.csv': {
-          const content = await fs.promises.readFile(filePath, 'utf-8');
-          result = await this.parseCSV(content);
+          result = await this.parseCSV(filePath);
           break;
         }
         case '.json': {
-          const content = await fs.promises.readFile(filePath, 'utf-8');
-          result = await this.parseJSON(content);
+          result = await this.parseJSON(filePath);
           break;
         }
         case '.txt': {
-          const content = await fs.promises.readFile(filePath, 'utf-8');
-          result = await this.parseTXT(content);
+          result = await this.parseTXT(filePath);
           break;
         }
         case '.xlsx':
