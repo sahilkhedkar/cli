@@ -492,6 +492,29 @@ describe('EditTool', () => {
       // Ensure the file was not actually changed
       expect(fs.readFileSync(filePath, 'utf8')).toBe(initialContent);
     });
+
+    it('should return FILE_MODIFIED_SINCE_PREPARATION error if file changed after confirmation', async () => {
+      const initialContent = 'initial content';
+      fs.writeFileSync(filePath, initialContent, 'utf8');
+      const params: EditToolParams = {
+        file_path: filePath,
+        old_string: 'initial',
+        new_string: 'modified',
+      };
+
+      const invocation = tool.build(params);
+
+      // Call shouldConfirmExecute to set originalMtime
+      const confirmation = await invocation.shouldConfirmExecute(new AbortController().signal);
+      expect(confirmation).not.toBe(false); // Should request confirmation
+
+      // Now, modify the file to change mtime
+      fs.writeFileSync(filePath, 'changed content', 'utf8');
+
+      // Now, execute
+      const result = await invocation.execute(new AbortController().signal);
+      expect(result.error?.type).toBe(ToolErrorType.FILE_MODIFIED_SINCE_PREPARATION);
+    });
   });
 
   describe('Error Scenarios', () => {

@@ -101,6 +101,8 @@ interface CalculatedEdit {
 }
 
 class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
+  private originalMtime?: Date;
+
   constructor(
     private readonly config: Config,
     public params: EditToolParams,
@@ -143,6 +145,19 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       fileExists = false;
     }
 
+    if (fileExists) {
+      const currentMtime = (await fs.promises.stat(params.file_path)).mtime;
+      if (this.originalMtime && this.originalMtime.getTime() !== currentMtime.getTime()) {
+        error = {
+          display: `File has been modified since the edit was prepared. Please refresh the file content and try again.`,
+          raw: `File modified: ${params.file_path}`,
+          type: ToolErrorType.FILE_MODIFIED_SINCE_PREPARATION,
+        };
+      } else {
+        this.originalMtime = currentMtime;
+      }
+    }
+
     if (params.old_string === '' && !fileExists) {
       // Creating a new file
       isNewFile = true;
@@ -153,7 +168,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         raw: `File not found: ${params.file_path}`,
         type: ToolErrorType.FILE_NOT_FOUND,
       };
-    } else if (currentContent !== null) {
+    } else if (!error && currentContent !== null) {
       occurrences = this.countOccurrences(currentContent, params.old_string);
       if (params.old_string === '') {
         // Error: Trying to create a file that already exists
@@ -184,7 +199,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
           type: ToolErrorType.EDIT_NO_CHANGE,
         };
       }
-    } else {
+    } else if (!error && currentContent === null) {
       // Should not happen if fileExists and no exception was thrown, but defensively:
       error = {
         display: `Failed to read content of file.`,
